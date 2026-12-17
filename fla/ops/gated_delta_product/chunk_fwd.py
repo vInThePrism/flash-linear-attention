@@ -16,7 +16,7 @@ from fla.ops.gated_delta_product.chunk_fwd_h import chunk_gated_delta_product_fw
 from fla.ops.gated_delta_product.chunk_fwd_o import chunk_gated_delta_product_fwd_o
 from fla.ops.gated_delta_rule.chunk_fwd_wy import chunk_gated_delta_rule_fwd_wy
 from fla.ops.utils import chunk_local_cumsum, solve_tril
-from fla.ops.utils.constant import RCP_LN2
+from fla.ops.utils.constant import GATE_LOG_MIN, RCP_LN2
 
 
 def chunk_gated_delta_product_fwd(
@@ -46,6 +46,7 @@ def chunk_gated_delta_product_fwd(
             cu_seqlens=cu_seqlens,
             output_dtype=torch.float32,
             chunk_indices=chunk_indices,
+            min_value=GATE_LOG_MIN,
         )
         g_interleaved = chunk_local_cumsum(
             g=g_interleaved,
@@ -54,6 +55,7 @@ def chunk_gated_delta_product_fwd(
             cu_seqlens=cu_seqlens_dp,
             output_dtype=torch.float32,
             chunk_indices=chunk_indices_dp,
+            min_value=GATE_LOG_MIN,
         )
     else:
         g_interleaved = None

@@ -279,3 +279,70 @@ def test_chunk_varlen(
     assert_close('db', ref_db, tri_db, 0.015)
     assert_close('dg', ref_dg, tri_dg, 0.015)
     assert_close('dh0', ref_dh0, tri_dh0, 0.007)
+
+
+@pytest.mark.parametrize(
+    ('T', 'num_householder', 'resets', 'gate_value'),
+    [
+        pytest.param(*test, id="T{}-num_householder{}-resets{}-gate{}".format(*test))
+        for test in [
+            (130, 2, (20,), float('-inf')),
+            (130, 2, (64,), float('-inf')),
+            (200, 3, (3, 10, 11, 63, 64, 150), float('-inf')),
+            (130, 2, (20,), -1e7),
+            (130, 2, (20,), torch.finfo(torch.float32).min),
+        ]
+    ],
+)
+def test_chunk_gate_reset(T: int, num_householder: int, resets: tuple[int, ...], gate_value: float):
+    torch.manual_seed(42)
+    B, H, D = 2, 2, 64
+    dtype = torch.float16
+    q = F.normalize(torch.randn(B, T, H, D, device=device), p=2, dim=-1).to(dtype).requires_grad_(True)
+    k = F.normalize(torch.randn(B, T * num_householder, H, D, device=device), p=2, dim=-1).to(dtype).requires_grad_(True)
+    v = torch.randn(B, T * num_householder, H, D, device=device, dtype=dtype).requires_grad_(True)
+    beta = torch.rand(B, T * num_householder, H, device=device, dtype=dtype).sigmoid().requires_grad_(True)
+    h0 = torch.randn(B, H, D, D, device=device).requires_grad_(True)
+    g = F.logsigmoid(torch.randn(B, T, H, device=device))
+    # a log gate of -inf zeroes the state (a reset); the naive recurrence handles it exactly
+    g[:, list(resets)] = gate_value
+    g.requires_grad_(True)
+    do, dht = torch.randn_like(q), torch.randn_like(h0)
+    scale = D ** -0.5
+
+    tri, tri_ht = chunk_gated_delta_product(
+        q=q,
+        k=k,
+        v=v,
+        g=g,
+        beta=beta,
+        num_householder=num_householder,
+        scale=scale,
+        initial_state=h0,
+        output_final_state=True,
+    )
+    ((tri * do).sum() + (tri_ht * dht).sum()).backward()
+    tri_dq, tri_dk, tri_dv, tri_dbeta, tri_dg, tri_dh0 = q.grad, k.grad, v.grad, beta.grad, g.grad, h0.grad
+    q.grad = k.grad = v.grad = beta.grad = g.grad = h0.grad = None
+
+    ref, ref_ht = naive_recurrent_gated_delta_product(
+        q=q,
+        k=k,
+        v=v,
+        g=g,
+        beta=beta,
+        scale=scale,
+        initial_state=h0,
+        output_final_state=True,
+        num_householder=num_householder,
+    )
+    ((ref * do).sum() + (ref_ht * dht).sum()).backward()
+
+    assert_close('o', ref, tri, 0.005)
+    assert_close('ht', ref_ht, tri_ht, 0.005)
+    assert_close('dq', q.grad, tri_dq, 0.008)
+    assert_close('dk', k.grad, tri_dk, 0.008)
+    assert_close('dv', v.grad, tri_dv, 0.008)
+    assert_close('db', beta.grad, tri_dbeta, 0.02)
+    assert_close('dh0', h0.grad, tri_dh0, 0.008)
+    assert torch.isfinite(tri_dg).all()
